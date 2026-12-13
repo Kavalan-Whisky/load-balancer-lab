@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>負載平衡演算法實驗室 Load Balancer Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0f172a;color:#e2e8f0;line-height:1.55}
+header{padding:20px 16px 8px;max-width:1100px;margin:auto}h1{font-size:1.6rem;margin:.2em 0}.sub{color:#94a3b8}
+main{max-width:1100px;margin:auto;padding:12px 16px 32px;display:grid;gap:16px}
+.card{background:#1e293b;border:1px solid #334155;border-radius:14px;padding:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+label{font-size:.85rem;color:#cbd5e1;display:block}input,select{width:100%;margin-top:4px;padding:9px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#e2e8f0;font-size:1rem}
+button{background:#0284c7;color:#fff;border:0;border-radius:10px;padding:12px 20px;font-size:1rem;cursor:pointer;min-height:48px}button:active{background:#0369a1}
+table{width:100%;border-collapse:collapse;font-size:.86rem;overflow-x:auto;display:block}th,td{padding:7px 8px;border-bottom:1px solid #334155;text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}
+.bar-row{display:grid;grid-template-columns:110px 1fr 130px;gap:8px;align-items:center;margin:6px 0;font-size:.85rem}
+.bar{height:20px;background:#0f172a;border-radius:6px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#22c55e,#eab308,#ef4444)}
+canvas{width:100%;height:220px;background:#0f172a;border-radius:10px}
+.note{color:#94a3b8;font-size:.86rem}footer{max-width:1100px;margin:auto;padding:0 16px 28px;color:#94a3b8;font-size:.82rem}
+.best{color:#4ade80;font-weight:700}.warn{color:#fbbf24}
+@media(max-width:560px){.bar-row{grid-template-columns:78px 1fr 96px}}
+</style>
+</head>
+<body>
+<header><h1>⚖️ 負載平衡演算法實驗室</h1><p class="sub">同一批流量、七種分派演算法並排競賽：真實離散事件模擬（佇列、服務時間、健康故障、佇列上限丟棄），不是動畫假裝。</p></header>
+<main>
+<section class="card"><h2>流量與伺服器設定</h2><div class="grid">
+<label>請求率（req/s）<input id="rate" type="number" value="60" min="1" max="1000"></label>
+<label>模擬時長（秒）<input id="dur" type="number" value="10" min="1" max="120"></label>
+<label>平均服務時間（ms）<input id="svc" type="number" value="80" min="1" max="5000"></label>
+<label>服務時間分佈<select id="dist"><option value="exponential">指數分佈</option><option value="constant">固定</option><option value="lognormal">對數常態（長尾）</option><option value="bimodal">雙峰（快/慢請求）</option></select></label>
+<label>到達模式<select id="arrival"><option value="poisson">Poisson 到達</option><option value="constant">等間隔到達</option><option value="burst">突發（批次）</option></select></label>
+<label>伺服器數量<input id="nserv" type="number" value="4" min="1" max="12"></label>
+<label>速度不均程度（0–0.9）<input id="skew" type="number" value="0.4" min="0" max="0.9" step="0.1"></label>
+<label>每台佇列上限<input id="qcap" type="number" value="20" min="1" max="1000"></label>
+<label>客戶端 IP 數量<input id="clients" type="number" value="50" min="1" max="10000"></label>
+<label>隨機種子<input id="seed" type="number" value="42"></label>
+<label>故障情境<select id="fail"><option value="none">無故障</option><option value="one">1 台在 40% 時故障、80% 恢復</option><option value="flap">1 台反覆上下線</option></select></label>
+<label>檢視伺服器負載的演算法<select id="focus"></select></label>
+</div><p><button id="run">▶ 在相同流量上跑全部演算法</button></p>
+<p class="note">權重依伺服器速度設定（權重＝速度×10 四捨五入）。每台伺服器一次處理一個請求（單執行緒模型），其餘在 FIFO 佇列等待；佇列滿則丟棄。故障只影響「新請求分派」，已在處理/排隊的請求會完成（簡化，見頁尾）。</p>
+</section>
+<section class="card"><h2>結果比較（相同流量）</h2><div id="summary" class="note">尚未執行。</div>
+<table id="tbl"><thead><tr><th>演算法</th><th>完成</th><th>丟棄</th><th>平均延遲 ms</th><th>p50</th><th>p95</th><th>p99</th><th>最大佇列</th><th>負載不均（變異係數）</th></tr></thead><tbody></tbody></table></section>
+<section class="card"><h2>每台伺服器負載</h2><div id="bars"></div>
+<h3>延遲百分位比較</h3><canvas id="chart" width="900" height="220"></canvas><p class="note">長條：各演算法 p50 / p95 / p99（對數感知的線性刻度，依最大值縮放）。</p></section>
+<section class="card"><h2>演算法說明</h2><ul id="algo-notes" class="note"></ul></section>
+</main>
+<footer>免責聲明：本頁為教育用途的簡化模擬。簡化包括：單執行緒伺服器、無網路延遲/連線建立成本、故障不中斷進行中請求、Least-Response-Time 以 EWMA 乘上佇列長度預測、IP-Hash 以健康台數取模（台數變動時大量重映射，這正是它與一致性雜湊的差別）、一致性雜湊每台 100 個虛擬節點。真實系統（HAProxy/Nginx/Envoy）細節各異，結果僅供理解機制，不構成容量規劃建議。</footer>
+<script>
+"use strict";
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function hashString(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193);}return h>>>0;}
+function percentile(sorted,p){if(!sorted.length)return 0;const idx=Math.min(sorted.length-1,Math.max(0,Math.ceil(p/100*sorted.length)-1));return sorted[idx];}
+const ALGOS=[
+ {id:"rr",name:"Round Robin 輪詢",note:"依序輪流給健康伺服器，不看負載與速度。"},
+ {id:"wrr",name:"Weighted RR 加權輪詢",note:"Nginx 平滑加權輪詢（smooth WRR），權重依速度。"},
+ {id:"leastconn",name:"Least Connections 最少連線",note:"選目前處理中+排隊最少者。"},
+ {id:"leastresp",name:"Least Response Time 最低回應時間",note:"以 EWMA 回應時間 ×（佇列+1）預測完成時間，選最小者。"},
+ {id:"iphash",name:"IP Hash",note:"hash(client) mod 健康台數；同一客戶固定一台，但台數變動大量重映射。"},
+ {id:"consistent",name:"Consistent Hashing 一致性雜湊",note:"雜湊環 + 每台 100 虛擬節點，故障時只搬移受影響區段。"},
+ {id:"power2",name:"Power of Two Choices 二選一",note:"隨機抽兩台，選負載較低者（以固定種子抽樣，可重現）。"}];
+function sampleService(rng,mean,dist){
+ if(dist==="constant")return mean;
+ if(dist==="lognormal"){const u=Math.max(1e-9,rng()),v=rng();const z=Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);const sigma=0.9;return mean*Math.exp(sigma*z-sigma*sigma/2);}
+ if(dist==="bimodal")return rng()<0.8?mean*0.4:mean*3.4;
+ return -Math.log(1-rng())*mean; // exponential
+}
+function generateTraffic(opts){
+ const o=Object.assign({rate:60,durationSec:10,serviceMs:80,dist:"exponential",arrival:"poisson",clients:50,seed:42},opts||{});
+ const rng=mulberry32(o.seed);const reqs=[];const totalMs=o.durationSec*1000;let t=0,id=0;
+ while(true){
+  if(o.arrival==="constant")t+=1000/o.rate;
+  else if(o.arrival==="burst"){t+=-Math.log(1-rng())*1000/(o.rate/8);if(t>=totalMs)break;const batch=8;for(let b=0;b<batch;b++){reqs.push(mk());}continue;}
+  else t+=-Math.log(1-rng())*1000/o.rate;
+  if(t>=totalMs)break;reqs.push(mk());
+ }
+ function mk(){return{id:id++,arrival:t,service:sampleService(rng,o.serviceMs,o.dist),client:"10.0."+Math.floor(rng()*Math.max(1,o.clients/250))+"."+(1+Math.floor(rng()*Math.min(250,o.clients)))};}
+ reqs.sort((a,b)=>a.arrival-b.arrival);reqs.forEach((r,i)=>r.id=i);return reqs;
+}
+function makeServers(n,skew){
+ const out=[];for(let i=0;i<n;i++){const speed=n===1?1:1-skew+ (2*skew)*(n===1?0:i/(n-1));out.push({id:i,name:"S"+(i+1),speed:+speed.toFixed(3),weight:Math.max(1,Math.round(speed*10)),downIntervals:[]});}
+ return out;
+}
+function applyFailure(servers,mode,durationMs){
+ if(mode==="one"&&servers.length>1)servers[servers.length-1].downIntervals.push([durationMs*0.4,durationMs*0.8]);
+ if(mode==="flap"&&servers.length>1){for(let k=0;k<4;k++)servers[servers.length-1].downIntervals.push([durationMs*(0.15+k*0.2),durationMs*(0.25+k*0.2)]);}
+ return servers;
+}
+function isDown(s,t){return s.downIntervals.some(iv=>t>=iv[0]&&t<iv[1]);}
+function simulate(algoId,requests,serverCfg,opts){
+ const o=Object.assign({queueCap:20,seed:12345},opts||{});
+ const rng=mulberry32(o.seed);
+ const servers=serverCfg.map(c=>({id:c.id,name:c.name,speed:c.speed,weight:c.weight,downIntervals:c.downIntervals||[],
+   availableAt:0,completions:[],assigned:0,completed:0,busyMs:0,maxQueue:0,ewma:null,currentWeight:0}));
+ // consistent hash ring
+ const ring=[];if(algoId==="consistent"){servers.forEach(s=>{for(let v=0;v<100;v++)ring.push({h:hashString(s.name+"#"+v),server:s});});ring.sort((a,b)=>a.h-b.h);}
+ let rrPtr=0,dropped=0;const latencies=[];let makespan=0;
+ function active(s,t){while(s.completions.length&&s.completions[0]<=t)s.completions.shift();return s.completions.length;}
+ function pick(req,t){
+  const healthy=servers.filter(s=>!isDown(s,t));if(!healthy.length)return null;
+  if(algoId==="rr"){for(let k=0;k<servers.length;k++){const s=servers[(rrPtr+k)%servers.length];if(!isDown(s,t)){rrPtr=(rrPtr+k+1)%servers.length;return s;}}return null;}
+  if(algoId==="wrr"){let best=null,total=0;healthy.forEach(s=>{s.currentWeight+=s.weight;total+=s.weight;if(!best||s.currentWeight>best.currentWeight)best=s;});best.currentWeight-=total;return best;}
+  if(algoId==="leastconn")return healthy.reduce((a,b)=>active(b,t)<active(a,t)?b:a);
+  if(algoId==="leastresp")return healthy.reduce((a,b)=>{const sa=(a.ewma==null?50:a.ewma)*(active(a,t)+1),sb=(b.ewma==null?50:b.ewma)*(active(b,t)+1);return sb<sa?b:a;});
+  if(algoId==="iphash")return healthy[hashString(req.client)%healthy.length];
+  if(algoId==="consistent"){const h=hashString(req.client);let lo=0,hi=ring.length;while(lo<hi){const mid=(lo+hi)>>1;if(ring[mid].h<h)lo=mid+1;else hi=mid;}
+    for(let k=0;k<ring.length;k++){const s=ring[(lo+k)%ring.length].server;if(!isDown(s,t))return s;}return null;}
+  if(algoId==="power2"){if(healthy.length===1)return healthy[0];let a=healthy[Math.floor(rng()*healthy.length)],b;do{b=healthy[Math.floor(rng()*healthy.length)];}while(b===a);
+    return active(b,t)<active(a,t)?b:a;}
+  return healthy[0];
+ }
+ for(const req of requests){
+  const t=req.arrival;const s=pick(req,t);
+  if(!s){dropped++;continue;}
+  const act=active(s,t);
+  if(act>=o.queueCap){dropped++;continue;}
+  const start=Math.max(t,s.availableAt);const svc=req.service/s.speed;const done=start+svc;
+  s.availableAt=done;s.completions.push(done);s.assigned++;s.completed++;s.busyMs+=svc;
+  s.maxQueue=Math.max(s.maxQueue,act);makespan=Math.max(makespan,done);
+  const lat=done-t;latencies.push(lat);
+  s.ewma=s.ewma==null?lat:0.8*s.ewma+0.2*lat;
+ }
+ latencies.sort((a,b)=>a-b);
+ const mean=latencies.length?latencies.reduce((a,b)=>a+b,0)/latencies.length:0;
+ const loads=servers.map(s=>s.assigned);const lm=loads.reduce((a,b)=>a+b,0)/Math.max(1,loads.length);
+ const cv=lm?Math.sqrt(loads.reduce((a,b)=>a+(b-lm)*(b-lm),0)/loads.length)/lm:0;
+ return{algo:algoId,completed:latencies.length,dropped,mean,p50:percentile(latencies,50),p95:percentile(latencies,95),p99:percentile(latencies,99),
+  maxQueue:Math.max(0,...servers.map(s=>s.maxQueue)),loadCV:cv,makespan,
+  servers:servers.map(s=>({name:s.name,speed:s.speed,weight:s.weight,assigned:s.assigned,busyMs:s.busyMs,maxQueue:s.maxQueue,
+    utilization:makespan?s.busyMs/makespan:0,ewma:s.ewma}))};
+}
+function runAll(opts){
+ const o=Object.assign({rate:60,durationSec:10,serviceMs:80,dist:"exponential",arrival:"poisson",clients:50,seed:42,
+   nServers:4,skew:0.4,queueCap:20,fail:"none"},opts||{});
+ const traffic=generateTraffic(o);
+ const cfg=applyFailure(makeServers(o.nServers,o.skew),o.fail,o.durationSec*1000);
+ const results=ALGOS.map(a=>simulate(a.id,traffic,cfg,{queueCap:o.queueCap,seed:999}));
+ return{trafficCount:traffic.length,servers:cfg,results};
+}
+// UI
+const $=id=>document.getElementById(id);let last=null;
+$("focus").innerHTML=ALGOS.map(a=>'<option value="'+a.id+'">'+a.name+'</option>').join("");
+$("algo-notes").innerHTML=ALGOS.map(a=>"<li><b>"+a.name+"</b>："+a.note+"</li>").join("");
+function fmt(x){return x>=100?x.toFixed(0):x.toFixed(1);}
+function render(){
+ const o={rate:+$("rate").value,durationSec:+$("dur").value,serviceMs:+$("svc").value,dist:$("dist").value,arrival:$("arrival").value,
+  nServers:+$("nserv").value,skew:+$("skew").value,queueCap:+$("qcap").value,clients:+$("clients").value,seed:+$("seed").value,fail:$("fail").value};
+ last=runAll(o);
+ $("summary").textContent="共產生 "+last.trafficCount+" 個請求（種子 "+o.seed+"，七種演算法用完全相同流量）；伺服器速度："+last.servers.map(s=>s.name+"×"+s.speed+"（權重"+s.weight+"）").join("、")+"。";
+ const bestP99=Math.min(...last.results.map(r=>r.p99));
+ document.querySelector("#tbl tbody").innerHTML=last.results.map(r=>{const a=ALGOS.find(x=>x.id===r.algo);
+  return "<tr><td>"+a.name+"</td><td>"+r.completed+"</td><td class='"+(r.dropped?"warn":"")+"'>"+r.dropped+"</td><td>"+fmt(r.mean)+"</td><td>"+fmt(r.p50)+"</td><td>"+fmt(r.p95)+"</td><td class='"+(r.p99===bestP99?"best":"")+"'>"+fmt(r.p99)+"</td><td>"+r.maxQueue+"</td><td>"+r.loadCV.toFixed(2)+"</td></tr>";}).join("");
+ renderBars();drawChart();
+}
+function renderBars(){if(!last)return;const r=last.results.find(x=>x.algo===$("focus").value)||last.results[0];
+ const max=Math.max(1,...r.servers.map(s=>s.assigned));
+ $("bars").innerHTML=r.servers.map(s=>'<div class="bar-row"><span>'+s.name+" ×"+s.speed+'</span><div class="bar"><i style="width:'+(100*s.assigned/max)+'%"></i></div><span>'+s.assigned+" req · 利用率 "+Math.round(100*s.utilization)+"%</span></div>").join("");
+}
+function drawChart(){const c=$("chart");if(!c.getContext||!last)return;const ctx=c.getContext("2d");if(!ctx)return;
+ ctx.clearRect(0,0,c.width,c.height);const max=Math.max(1,...last.results.map(r=>r.p99));
+ const cols=["#38bdf8","#facc15","#f87171"];const gw=c.width/last.results.length;
+ last.results.forEach((r,i)=>{[r.p50,r.p95,r.p99].forEach((v,j)=>{const h=(c.height-50)*v/max;ctx.fillStyle=cols[j];
+  ctx.fillRect(i*gw+14+j*((gw-28)/3),c.height-30-h,(gw-28)/3-3,h);});
+  ctx.fillStyle="#cbd5e1";ctx.font="12px sans-serif";ctx.fillText(r.algo,i*gw+14,c.height-10);});
+ ctx.fillStyle="#cbd5e1";ctx.fillText("p50 / p95 / p99（max "+fmt(max)+" ms）",10,16);
+}
+$("run").addEventListener("click",render);$("focus").addEventListener("change",renderBars);
+window.__app={mulberry32,hashString,percentile,sampleService,generateTraffic,makeServers,applyFailure,isDown,simulate,runAll,ALGOS,getLast:()=>last,render};
+render();
+</script>
+</body>
+</html>
